@@ -1,0 +1,134 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function myRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '');
+    }
+
+    function hasRole() {
+      return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && myRole() in ['donor', 'recipient'];
+    }
+
+    function validBloodGroup(g) {
+      return g in ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
+    }
+
+    // ---------------------------------------------------------------- users
+    match /users/{userId} {
+      allow read, delete: if isOwner(userId);
+      allow create, update: if isOwner(userId)
+          && request.resource.data.keys().hasAll(['id', 'email'])
+          && (!('role' in request.resource.data) || request.resource.data.role == null
+              || request.resource.data.role in ['donor', 'recipient']);
+    }
+
+    // Phone login was removed (it needed a publicly readable lookup table), so
+    // nothing may read or write this collection any more.
+    match /phone_lookup/{phoneDigits} {
+      allow read, write: if false;
+    }
+
+    // --------------------------------------------------------------- donors
+    // Donor profiles hold contact details, so only the owner and users who
+    // chose the "recipient" role can read them.
+    match /donors/{donorId} {
+      allow read: if isOwner(donorId) || (hasRole() && myRole() == 'recipient');
+      allow create: if isOwner(donorId)
+          && validBloodGroup(request.resource.data.bloodGroup)
+          && request.resource.data.age is int
+          && request.resource.data.age >= 18
+          && request.resource.data.age <= 65;
+      allow update: if (isOwner(donorId)
+          && validBloodGroup(request.resource.data.bloodGroup)
+          && request.resource.data.age is int
+          && request.resource.data.age >= 18
+          && request.resource.data.age <= 65)
+          || (hasRole() && myRole() == 'recipient'
+              && request.resource.data.diff(resource.data).affectedKeys()
+                  .hasOnly(['ratingAverage', 'ratingCount'])
+              && request.resource.data.ratingAverage >= 1
+              && request.resource.data.ratingAverage <= 5);
+      allow delete: if isOwner(donorId);
+
+      match /donations/{donationId} {
+        allow read, write: if isOwner(donorId);
+      }
+
+      match /responses/{requestId} {
+        allow read, write: if isOwner(donorId);
+      }
+
+      match /reviews/{reviewId} {
+        allow read: if signedIn();
+        allow create, update: if isOwner(request.resource.data.reviewerId)
+            && request.resource.data.rating is int
+            && request.resource.data.rating >= 1
+            && request.resource.data.rating <= 5
+            && get(/databases/$(database)/documents/blood_requests/$(request.resource.data.requestId)).data.userId == request.auth.uid
+            && get(/databases/$(database)/documents/blood_requests/$(request.resource.data.requestId)).data.status == 'fulfilled';
+        allow delete: if isOwner(donorId) || isOwner(resource.data.reviewerId);
+      }
+    }
+
+    // -------------------------------------------------------- blood requests
+    match /blood_requests/{requestId} {
+      allow read: if hasRole() || isOwner(resource.data.userId);
+
+      allow create: if isOwner(request.resource.data.userId)
+          && validBloodGroup(request.resource.data.bloodGroup)
+          && request.resource.data.units is int
+          && request.resource.data.units >= 1
+          && request.resource.data.units <= 10
+          && request.resource.data.status == 'open';
+
+      // The owner may only change status and live-location fields.
+      allow update: if isOwner(resource.data.userId)
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['status', 'closedAt', 'latitude', 'longitude', 'locationUpdatedAt']);
+
+      allow delete: if isOwner(resource.data.userId);
+
+      // Donor offers: each donor writes their own; the request owner reads all.
+      match /responses/{donorId} {
+        allow create, update: if isOwner(donorId);
+        // A donor can withdraw; the request owner can clear offers when closing
+        // the request or deleting their account.
+        allow delete: if isOwner(donorId)
+            || isOwner(get(/databases/$(database)/documents/blood_requests/$(requestId)).data.userId);
+        allow read: if isOwner(donorId)
+            || isOwner(get(/databases/$(database)/documents/blood_requests/$(requestId)).data.userId);
+
+        // 1-to-1 chat between the donor and the request owner (locked once closed).
+        match /messages/{messageId} {
+          allow read, delete: if isOwner(donorId)
+              || isOwner(get(/databases/$(database)/documents/blood_requests/$(requestId)).data.userId);
+          allow create: if (isOwner(donorId)
+              || isOwner(get(/databases/$(database)/documents/blood_requests/$(requestId)).data.userId))
+              && get(/databases/$(database)/documents/blood_requests/$(requestId)).data.status == 'open'
+              && request.resource.data.senderId == request.auth.uid
+              && (
+                (request.resource.data.text is string
+                    && request.resource.data.text.size() > 0
+                    && request.resource.data.text.size() <= 1000)
+                ||
+                (request.resource.data.audioUrl is string
+                    && request.resource.data.audioUrl.size() > 0
+                    && request.resource.data.audioUrl.size() <= 700000)
+              );
+        }
+      }
+    }
+  }
+}

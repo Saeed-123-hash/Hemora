@@ -1,0 +1,17 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Run Hemora in Chrome",
+			"type": "shell",
+			"command": "cmd.exe",
+			"args": [
+				"/d",
+				"/c",
+				"cd /d \"C:\\Users\\Lenovo\\Desktop\\abc\\hemora-blood-app\" && flutter pub get && flutter run -d chrome --web-port 8080"
+			],
+			"isBackground": true,
+			"problemMatcher": []
+		}
+	]
+}
